@@ -1,3 +1,9 @@
+## @theqrl/dilithium5 [1.2.6](https://github.com/theQRL/qrypto.js/compare/@theqrl/dilithium5@1.2.5...@theqrl/dilithium5@1.2.6) (2026-12-14)
+
+### Bug Fixes
+
+* update @noble/hashes to 2.5.0 and tar to 8.1.4 ([bfeeef4](https://github.com/theQRL/qrypto.js/commit/bfeeef47856bf2933d2f93bd4b858c8e6b21a858))
+
 ## @theqrl/dilithium5 [1.2.5](https://github.com/theQRL/qrypto.js/compare/@theqrl/dilithium5@1.2.4...@theqrl/dilithium5@1.2.5) (2026-09-06)
 
 ### Bug Fixes
