@@ -1,3 +1,9 @@
+## @theqrl/mldsa87 [2.2.1](https://github.com/theQRL/qrypto.js/compare/@theqrl/mldsa87@2.2.0...@theqrl/mldsa87@2.2.1) (2026-12-14)
+
+### Bug Fixes
+
+* update @noble/hashes to 2.5.0 and tar to 8.1.4 ([bfeeef4](https://github.com/theQRL/qrypto.js/commit/bfeeef47856bf2933d2f93bd4b858c8e6b21a858))
+
 ## @theqrl/mldsa87 [2.2.0](https://github.com/theQRL/qrypto.js/compare/@theqrl/mldsa87@2.1.5...@theqrl/mldsa87@2.2.0) (2026-09-17)
 
 ### Features
