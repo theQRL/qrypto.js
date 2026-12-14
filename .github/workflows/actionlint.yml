@@ -33,7 +33,7 @@ jobs:
           persist-credentials: false
 
       - name: Run actionlint
-        uses: raven-actions/actionlint@3d39aea434753780c3b3d4a1a31c854b4dbf49d7 # v2.2.0
+        uses: raven-actions/actionlint@b2c081142d48083ced1b35912160cab58b91b816 # v2.3.0
         with:
           # The action defaults to `version: latest`, which lets the gate's
           # behavior change overnight with no repo diff. Pin the engine like
@@ -60,7 +60,7 @@ jobs:
         # any new finding at any severity fails the build. Configuration
         # exceptions live in .github/zizmor.yml (currently only the SLSA
         # reusable workflow ref-pin).
-        uses: zizmorcore/zizmor-action@45d7276c9ca790aabd705e31ca99c6185c3e76dd # v0.8.1
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
         with:
           persona: pedantic
           config: .github/zizmor.yml
