@@ -64,28 +64,6 @@ const zetas = [
   -1362209, 3937738, 1400424, -846154, 1976782,
 ];
 
-const U32_MASK64 = /* @__PURE__ */ (() => BigInt(2 ** 32 - 1))();
-const _32n = /* @__PURE__ */ BigInt(32);
-// Split bigint into two 32-bit halves. With `le=true`, returned fields become `{ h: low, l: high
-// }` to match little-endian word order rather than the property names.
-function fromBig(n, le = false) {
-    if (le)
-        return { h: Number(n & U32_MASK64), l: Number((n >> _32n) & U32_MASK64) };
-    return { h: Number((n >> _32n) & U32_MASK64) | 0, l: Number(n & U32_MASK64) | 0 };
-}
-// Split bigint list into `[highWords, lowWords]` when `le=false`; with `le=true`, the first array
-// holds the low halves because `fromBig(...)` swaps the semantic meaning of `h` and `l`.
-function split(lst, le = false) {
-    const len = lst.length;
-    let Ah = new Uint32Array(len);
-    let Al = new Uint32Array(len);
-    for (let i = 0; i < len; i++) {
-        const { h, l } = fromBig(lst[i], le);
-        [Ah[i], Al[i]] = [h, l];
-    }
-    return [Ah, Al];
-}
-
 /**
  * Checks if something is Uint8Array. Be careful: nodejs Buffer will return true.
  * @param a - value to test
@@ -110,6 +88,7 @@ function isBytes(a) {
 // Shared error-message prefix builder. Only called on throw paths, so assert
 // success paths never pay for the string concatenation.
 const atitle = (title) => (title ? `"${title}" ` : '');
+const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 /**
  * Asserts something is a non-negative integer.
  * @param n - number to validate
@@ -129,6 +108,26 @@ function anumber(n, title = '') {
     if (!Number.isSafeInteger(n) || n < 0)
         throw new RangeError(atitle(title) + 'expected integer >= 0, got ' + n);
     return n;
+}
+/**
+ * Validates an output length for APIs that allocate their own output.
+ * @param length - Requested number of bytes.
+ * @param title - Argument name used in errors.
+ * @returns The validated length.
+ * @throws If the length is not a number. {@link TypeError}
+ * @throws If the length is invalid or reaches 512 MiB. {@link RangeError}
+ * @example
+ * ```ts
+ * import { _checkOutputLength } from '@noble/hashes/utils.js';
+ * const out = new Uint8Array(_checkOutputLength(32));
+ * ```
+ * @internal
+ */
+function _checkOutputLength(length, title = 'outputLen') {
+    anumber(length, title);
+    if (length >= 2 ** 29)
+        throw new RangeError(atitle(title) + 'expected fewer than 2^29 bytes');
+    return length;
 }
 /**
  * Asserts something is a boolean.
@@ -174,24 +173,33 @@ function abytes(value, length, title = '') {
         throw new TypeError(message);
     throw new RangeError(message);
 }
+// Brand check via the built-in tag: plain, null-prototype, class-instance, cross-realm and Proxy
+// objects all report "[object Object]"; exotic built-ins (Date, Map, RegExp, Error, Promise, boxed
+// primitives, ArrayBuffer, typed arrays, arguments...) report their own tag and are rejected
+// instead of being silently treated as an empty options object.
 const aobject = (value, label) => {
-    if (value === null || typeof value !== 'object' || Array.isArray(value))
-        throw new TypeError((label === 'object' ? '' : `"${label}" `) + 'expected object, got type=' + typeof value);
+    if (value === null ||
+        typeof value !== 'object' ||
+        Array.isArray(value) ||
+        Object.prototype.toString.call(value) !== '[object Object]')
+        throw new TypeError(atitle(label === 'object' ? '' : label) + 'expected object, got type=' + typeof value);
 };
 const aopts = (value, label) => {
     aobject(value, label);
-    const proto = Object.getPrototypeOf(value);
-    if (proto !== Object.prototype && proto !== null)
-        throw new TypeError(`"${label}" expected plain object`);
+    // Prototype does not matter (class instances, null-prototype and cross-realm objects are
+    // fine); known keys are checked one by one in checkOpts() instead.
+    if (ArrayBuffer.isView(value))
+        throw new TypeError(`"${label}" expected object, got ArrayBuffer view`);
     // Object.assign() treats an own "__proto__" source key as a write to the target's legacy
     // prototype setter. Reject it before merging so inherited option values cannot be injected.
-    if (Object.hasOwn(value, '__proto__'))
+    if (hasOwn(value, '__proto__'))
         throw new TypeError(`"${label}.__proto__" is not allowed`);
 };
 /**
  * Asserts a hash instance has not been destroyed or finished.
  * @param instance - hash instance to validate
  * @param checkFinished - whether to reject finalized instances
+ * @throws If `checkFinished` is not a boolean. {@link TypeError}
  * @throws If the hash instance has already been destroyed or finalized. {@link Error}
  * @example
  * Validate that a hash instance is still usable.
@@ -205,6 +213,9 @@ const aopts = (value, label) => {
 function aexists(instance, checkFinished = true) {
     // Runs on every update()/digestInto(); the flags are library-owned booleans, so only their
     // truthiness is checked - re-validating their type per call was pure hot-path overhead.
+    // `checkFinished` is caller-provided, so it must still be a real boolean.
+    if (checkFinished !== true && checkFinished !== false)
+        throw new TypeError('"checkFinished" expected boolean, got type=' + typeof checkFinished);
     if (instance.destroyed)
         throw new Error('hash was destroyed');
     if (checkFinished && instance.finished)
@@ -236,19 +247,13 @@ function aoutput(out, instance) {
     }
 }
 /**
- * Casts a typed array view to Uint32Array.
- * `arr.byteOffset` must already be 4-byte aligned or the platform
- * Uint32Array constructor will throw.
- * @param arr - source typed array
- * @returns Uint32Array view over the same buffer.
- * @example
- * Reinterpret a byte array as 32-bit words.
- * ```ts
- * u32(new Uint8Array(8));
- * ```
+ * Signed word view for SHA-3 and scrypt. Keep byte lengths full-width for large inputs.
+ * @param arr - source view with a four-byte-aligned offset
+ * @returns Signed view over the complete words in the source.
+ * @internal
  */
-function u32(arr) {
-    return new Uint32Array(arr.buffer, arr.byteOffset, Math.floor(arr.byteLength / 4));
+function _i32(arr) {
+    return new Int32Array(arr.buffer, arr.byteOffset, Math.floor(arr.byteLength / 4));
 }
 /**
  * Zeroizes typed arrays in place. Warning: JS provides no guarantees.
@@ -371,6 +376,9 @@ function hexToBytes$1(hex) {
  * @param defaults - base option object
  * @param opts - user overrides
  * @param title - label included in thrown override errors
+ * @param keys - extra option keys the caller reads (besides `defaults` keys). Each must be an own
+ *   property of `opts` if present; values inherited from `Object.prototype` are ignored and other
+ *   inherited values throw.
  * @returns Fresh merged option object with a null prototype.
  * @throws On wrong argument types. {@link TypeError}
  * @example
@@ -379,47 +387,121 @@ function hexToBytes$1(hex) {
  * checkOpts({ dkLen: 32 }, { asyncTick: 10 });
  * ```
  */
-function checkOpts(defaults, opts, title = 'opts') {
+function checkOpts(defaults, opts, title = 'opts', keys = []) {
     aopts(defaults, 'defaults');
     if (opts !== undefined)
         aopts(opts, title);
     // Callers read optional fields directly, so omitted values must not fall through to ambient
     // Object.prototype pollution (for example a forged `dkLen` changing SHAKE's default output).
     const merged = Object.assign(Object.create(null), defaults, opts);
+    if (opts === undefined)
+        return merged;
+    // Fast path: a plain / null-prototype object can only inherit from Object.prototype, whose
+    // values Object.assign() already skipped (pollution ignored). Only own non-enumerable keys remain.
+    const proto = Object.getPrototypeOf(opts);
+    if ((proto === Object.prototype || proto === null) &&
+        Object.getOwnPropertyNames(opts).length === Object.keys(opts).length)
+        return merged;
+    for (const k of keys.concat(Object.keys(defaults))) {
+        // Object.assign() only copies own enumerable keys: pick up own non-enumerable ones too.
+        if (hasOwn(opts, k)) {
+            if (!Object.prototype.propertyIsEnumerable.call(opts, k))
+                merged[k] = opts[k];
+        }
+        else if (k in opts) {
+            // Reject inherited option keys unless they come from polluted Object.prototype.
+            for (let p = proto; p !== null; p = Object.getPrototypeOf(p)) {
+                if (!hasOwn(p, k))
+                    continue;
+                if (p === Object.prototype)
+                    break; // pollution: ignore
+                throw new TypeError(`"${k}" option must be an own property`);
+            }
+        }
+    }
     return merged;
 }
 /**
- * Creates a callable hash function from a stateful class constructor.
- * @param hashCons - hash constructor or factory
- * @param info - optional metadata such as DER OID
- * @returns Frozen callable hash wrapper with `.create()`.
- *   Wrapper construction eagerly calls `hashCons(undefined)` once to read
- *   `outputLen` / `blockLen`, so constructor side effects happen at module
- *   init time.
- * @throws On wrong argument types. {@link TypeError}
+ * Absorbs a message and digests it, destroying the owned instance if either step throws.
+ * @param hash - Owned hash instance.
+ * @param message - Message to absorb.
+ * @returns Digest bytes.
  * @example
- * Wrap a stateful hash constructor into a callable helper.
  * ```ts
- * import { createHasher } from '@noble/hashes/utils.js';
  * import { sha256 } from '@noble/hashes/sha2.js';
- * const wrapped = createHasher(sha256.create, { oid: sha256.oid });
- * wrapped(new Uint8Array([1]));
+ * import { _hashOnce } from '@noble/hashes/utils.js';
+ * const digest = _hashOnce(sha256.create(), Uint8Array.of(1));
  * ```
+ * @internal
  */
-function createHasher(hashCons, info = {}) {
-    if (typeof hashCons !== 'function')
-        throw new TypeError('"hashCons" expected function, got type=' + typeof hashCons);
-    info = checkOpts({}, info, 'info');
-    const hashC = (msg, opts) => hashCons(opts)
-        .update(msg)
-        .digest();
+function _hashOnce(hash, message) {
+    try {
+        // Fail on an unusable output length (e.g. a huge XOF dkLen) before absorbing a possibly
+        // large message, instead of hashing it all and only then rejecting the allocation.
+        _checkOutputLength(hash.outputLen);
+        return hash.update(message).digest();
+    }
+    catch (error) {
+        hash.destroy();
+        throw error;
+    }
+}
+/**
+ * Allocates and fills an owned digest buffer, wiping it and the hash on failure.
+ * @param hash - Hash instance to finalize.
+ * @returns Digest bytes.
+ * @throws If the digest size has the wrong type. {@link TypeError}
+ * @throws If the digest size is out of range. {@link RangeError}
+ * @example
+ * ```ts
+ * import { shake128 } from '@noble/hashes/sha3.js';
+ * import { _digestOutput } from '@noble/hashes/utils.js';
+ * const digest = _digestOutput(shake128.create().update(Uint8Array.of(1)));
+ * ```
+ * @internal
+ */
+function _digestOutput(hash) {
+    let out;
+    try {
+        out = new Uint8Array(_checkOutputLength(hash.outputLen));
+        hash.digestInto(out);
+        return out;
+    }
+    catch (error) {
+        if (out)
+            clean(out);
+        hash.destroy();
+        throw error;
+    }
+}
+function _initHasher(hashC, hashCons, info) {
     const tmp = hashCons(undefined);
     hashC.outputLen = tmp.outputLen;
     hashC.blockLen = tmp.blockLen;
     hashC.canXOF = tmp.canXOF;
     hashC.create = (opts) => hashCons(opts);
-    Object.assign(hashC, info);
+    if (info)
+        Object.assign(hashC, info);
     return Object.freeze(hashC);
+}
+/**
+ * Internal factory for library-owned XOF / variable-output hashes. Validates `outputLen` before
+ * absorbing input via `_hashOnce`, without pulling public `createHasher`'s `info` checks.
+ * @param hashCons - hash constructor or factory
+ * @param info - library-owned metadata such as DER OID
+ * @returns Frozen callable hash wrapper with `.create()`.
+ * @example
+ * ```ts
+ * import { _createXOFHasher } from '@noble/hashes/utils.js';
+ * import { shake128 } from '@noble/hashes/sha3.js';
+ * const wrapped = _createXOFHasher(shake128.create);
+ * wrapped(new Uint8Array([1]));
+ * ```
+ * @internal
+ */
+function _createXOFHasher(hashCons, info) {
+    const hashC = (msg, opts) => _hashOnce(hashCons(opts), msg);
+    return _initHasher(hashC, hashCons, info);
 }
 /**
  * Creates OID metadata for NIST hashes with prefix `06 09 60 86 48 01 65 03 04 02`.
@@ -452,130 +534,588 @@ const oidNist = (suffix) => ({
  * Check out `sha3-addons` module for cSHAKE, k12, and others.
  * @module
  */
-// No __PURE__ annotations in sha3 header:
-// EVERYTHING is in fact used on every export.
-// Various per round constants calculations
-const _0n = BigInt(0);
-const _1n = BigInt(1);
-const _2n = BigInt(2);
-const _7n = BigInt(7);
-const _256n = BigInt(256);
-// FIPS 202 Algorithm 5 rc(): when the outgoing bit is 1, the 8-bit LFSR xors
-// taps 0, 4, 5, and 6, which compresses to the feedback mask `0x71`.
-const _0x71n = BigInt(0x71);
-const SHA3_PI = [];
-const SHA3_ROTL = [];
-const _SHA3_IOTA = []; // no pure annotation: var is always used
-for (let round = 0, R = _1n, x = 1, y = 0; round < 24; round++) {
-    // Pi
-    [x, y] = [y, (2 * x + 3 * y) % 5];
-    SHA3_PI.push(2 * (5 * y + x));
-    // Rotational
-    SHA3_ROTL.push((((round + 1) * (round + 2)) / 2) % 64);
-    // Iota
-    let t = _0n;
-    for (let j = 0; j < 7; j++) {
-        R = ((R << _1n) ^ ((R >> _7n) * _0x71n)) % _256n;
-        if (R & _2n)
-            t ^= _1n << ((_1n << BigInt(j)) - _1n);
-    }
-    _SHA3_IOTA.push(t);
-}
-const IOTAS = split(_SHA3_IOTA, true);
-// `split(..., true)` keeps the local little-endian lane-word layout used by
-// `state32`, so these `H` / `L` tables follow the file's first-word /
-// second-word lane slots rather than `_u64.ts`'s usual high/low naming.
-const SHA3_IOTA_H = IOTAS[0];
-const SHA3_IOTA_L = IOTAS[1];
-// 64-bit left rotates as u32 pairs. Inlined here (not imported from _u64) so V8 can
-// inline them into keccakP — the import path costs ~24% on sha3_256. SHA3 is the only
-// consumer of left-rotates; other hashes use right-rotates from _u64.
-// Valid for s in 1..31 (SH/SL) and 33..63 (BH/BL); keccak never rotates by 0/32/64.
-const rotlSH = (h, l, s) => (h << s) | (l >>> (32 - s));
-const rotlSL = (h, l, s) => (l << s) | (h >>> (32 - s));
-const rotlBH = (h, l, s) => (l << (s - 32)) | (h >>> (64 - s));
-const rotlBL = (h, l, s) => (h << (s - 32)) | (l >>> (64 - s));
-const rotlH = (h, l, s) => (s > 32 ? rotlBH(h, l, s) : rotlSH(h, l, s));
-const rotlL = (h, l, s) => (s > 32 ? rotlBL(h, l, s) : rotlSL(h, l, s));
-// Reused Theta scratch buffer (column parities), same pattern as SHA256_W in sha2.
-// keccakP never calls user code, so the shared buffer cannot be observed mid-permutation.
-const B = new Uint32Array(5 * 2);
-/**
- * `keccakf1600` internal permutation, additionally allows adjusting the round count.
- * @param s - 5x5 Keccak state encoded as 25 lanes split into 50 uint32 words
- *   in this file's local little-endian lane-word order
- * @param rounds - number of rounds to execute
- * @throws On wrong argument types. {@link TypeError}
- * @throws On wrong argument ranges or values. {@link RangeError}
- * @throws If `rounds` is outside the supported `1..24` range. {@link Error}
- * @example
- * Permute a Keccak state with the default 24 rounds.
- * ```ts
- * keccakP(new Uint32Array(50));
- * ```
- */
-function keccakP(s, rounds = 24) {
-    if (!(s instanceof Uint32Array))
-        throw new TypeError('"s" expected Uint32Array(50), got type=' + typeof s);
-    if (s.length !== 50)
-        throw new RangeError('"s" expected Uint32Array(50), got length=' + s.length);
-    anumber(rounds, 'rounds');
-    // This implementation precomputes only the standard Keccak-f[1600] 24-round Iota table.
-    if (rounds < 1 || rounds > 24)
-        throw new Error('"rounds" expected integer 1..24');
-    // NOTE: all indices are x2 since we store state as u32 instead of u64 (bigints to slow in js)
-    for (let round = 24 - rounds; round < 24; round++) {
-        // Theta θ
-        for (let x = 0; x < 10; x++)
-            B[x] = s[x] ^ s[x + 10] ^ s[x + 20] ^ s[x + 30] ^ s[x + 40];
-        for (let x = 0; x < 10; x += 2) {
-            const idx1 = (x + 8) % 10;
-            const idx0 = (x + 2) % 10;
-            const B0 = B[idx0];
-            const B1 = B[idx0 + 1];
-            const Th = rotlH(B0, B1, 1) ^ B[idx1];
-            const Tl = rotlL(B0, B1, 1) ^ B[idx1 + 1];
-            for (let y = 0; y < 50; y += 10) {
-                s[x + y] ^= Th;
-                s[x + y + 1] ^= Tl;
+// prettier-ignore
+// BEGIN generated SHA3 permutation
+// Generated by test/misc/unrolled-sha3.js. Do not edit by hand.
+// Every typed array read here is an Int32Array: JSC can speculate that Uint32Array loads fit
+// in int32 and then keep deoptimizing on words with bit 31 set. XOR results are identical.
+// FIPS 202 Algorithm 5 rc() directly in bit-interleaved form: bit 2^j - 1 is bit 0 of the
+// even word for j = 0, and bit 2^(j-1) - 1 of the odd word for j = 1..6.
+const SHA3_IOTA = /* @__PURE__ */ (() => {
+    const t = new Int32Array(48);
+    for (let round = 0, R = 1; round < 24; round++) {
+        for (let j = 0; j < 7; j++) {
+            R = ((R << 1) ^ ((R >> 7) * 0x71)) & 0xff;
+            if (R & 2) {
+                if (j === 0)
+                    t[round] ^= 1;
+                else
+                    t[round + 24] ^= 1 << ((1 << (j - 1)) - 1);
             }
         }
-        // Rho (ρ) and Pi (π)
-        let curH = s[2];
-        let curL = s[3];
-        for (let t = 0; t < 24; t++) {
-            const shift = SHA3_ROTL[t];
-            const Th = rotlH(curH, curL, shift);
-            const Tl = rotlL(curH, curL, shift);
-            const PI = SHA3_PI[t];
-            curH = s[PI];
-            curL = s[PI + 1];
-            s[PI] = Th;
-            s[PI + 1] = Tl;
-        }
-        // Chi (χ)
-        // Same as:
-        // for (let x = 0; x < 10; x++) B[x] = s[y + x];
-        // for (let x = 0; x < 10; x++) s[y + x] ^= ~B[(x + 2) % 10] & B[(x + 4) % 10];
-        for (let y = 0; y < 50; y += 10) {
-            const b0 = s[y], b1 = s[y + 1], b2 = s[y + 2], b3 = s[y + 3];
-            s[y] ^= ~s[y + 2] & s[y + 4];
-            s[y + 1] ^= ~s[y + 3] & s[y + 5];
-            s[y + 2] ^= ~s[y + 4] & s[y + 6];
-            s[y + 3] ^= ~s[y + 5] & s[y + 7];
-            s[y + 4] ^= ~s[y + 6] & s[y + 8];
-            s[y + 5] ^= ~s[y + 7] & s[y + 9];
-            s[y + 6] ^= ~s[y + 8] & b0;
-            s[y + 7] ^= ~s[y + 9] & b1;
-            s[y + 8] ^= ~b0 & b2;
-            s[y + 9] ^= ~b1 & b3;
-        }
-        // Iota (ι)
-        s[0] ^= SHA3_IOTA_H[round];
-        s[1] ^= SHA3_IOTA_L[round];
     }
-    clean(B);
+    return t;
+})();
+// Rounds alternate between the caller state and this buffer. The permutation never runs
+// caller code, so sharing it is reentrancy-safe; callers zero it before returning.
+const SHA3_SCRATCH = /* @__PURE__ */ new Int32Array(50);
+// Bit-interleaved, lane-complemented (lanes 1, 7, 8, 14, 17, 22) Keccak-p[1600].
+// Caller converts state to/from bit-interleaved form, flips the 6 complemented lanes,
+// and wipes SHA3_SCRATCH before returning.
+const rotl = (x, s) => (x << s) | (x >>> (32 - s));
+// prettier-ignore
+function keccakP1600BI(s, rounds) {
+    const t = SHA3_SCRATCH;
+    let v;
+    let c0, c1, c2, c3, c4;
+    let c5, c6, c7, c8, c9;
+    let d0, d1, d2, d3, d4;
+    let d5, d6, d7, d8, d9;
+    let e0, e1, e2, e3, e4;
+    c0 = s[0] ^ s[10] ^ s[20] ^ s[30] ^ s[40];
+    c1 = s[1] ^ s[11] ^ s[21] ^ s[31] ^ s[41];
+    c2 = s[2] ^ s[12] ^ s[22] ^ s[32] ^ s[42];
+    c3 = s[3] ^ s[13] ^ s[23] ^ s[33] ^ s[43];
+    c4 = s[4] ^ s[14] ^ s[24] ^ s[34] ^ s[44];
+    c5 = s[5] ^ s[15] ^ s[25] ^ s[35] ^ s[45];
+    c6 = s[6] ^ s[16] ^ s[26] ^ s[36] ^ s[46];
+    c7 = s[7] ^ s[17] ^ s[27] ^ s[37] ^ s[47];
+    c8 = s[8] ^ s[18] ^ s[28] ^ s[38] ^ s[48];
+    c9 = s[9] ^ s[19] ^ s[29] ^ s[39] ^ s[49];
+    // Rounds run in pairs s -> t -> s; an odd count replaces the first half with a copy.
+    // Both halves read `a` and write `b`: identical text, so gzip stores the second half as a
+    // back-reference. The aliases are block-scoped constants and cost nothing at run time.
+    const start = 24 - rounds;
+    for (let round = start & -2; round < 24; round++) {
+        if (round < start)
+            t.set(s);
+        else {
+            const a = s, b = t;
+            // Theta θ column effects in bit-interleaved form (odd half needs no shift)
+            d0 = rotl(c3, 1) ^ c8;
+            d1 = c2 ^ c9;
+            d2 = rotl(c5, 1) ^ c0;
+            d3 = c4 ^ c1;
+            d4 = rotl(c7, 1) ^ c2;
+            d5 = c6 ^ c3;
+            d6 = rotl(c9, 1) ^ c4;
+            d7 = c8 ^ c5;
+            d8 = rotl(c1, 1) ^ c6;
+            d9 = c0 ^ c7;
+            // Even-bit half of all 5 planes: Rho ρ, Pi π, Chi χ
+            e0 = a[0] ^ d0;
+            e1 = rotl(a[12] ^ d2, 22);
+            e2 = rotl(a[25] ^ d5, 22);
+            e3 = rotl(a[37] ^ d7, 11);
+            e4 = rotl(a[48] ^ d8, 7);
+            v = e0 ^ (e1 & e2) ^ SHA3_IOTA[round];
+            b[0] = v;
+            c0 = v;
+            v = e1 ^ (~e2 & e3);
+            b[2] = v;
+            c2 = v;
+            v = ~e2 ^ (e3 | e4);
+            b[4] = v;
+            c4 = v;
+            v = e3 ^ (e4 & e0);
+            b[6] = v;
+            c6 = v;
+            v = e4 ^ (e0 | e1);
+            b[8] = v;
+            c8 = v;
+            e0 = rotl(a[6] ^ d6, 14);
+            e1 = rotl(a[18] ^ d8, 10);
+            e2 = rotl(a[21] ^ d1, 2);
+            e3 = rotl(a[33] ^ d3, 23);
+            e4 = rotl(a[45] ^ d5, 31);
+            v = e0 ^ (e1 & e2);
+            b[10] = v;
+            c0 ^= v;
+            v = e1 ^ (e2 | e3);
+            b[12] = v;
+            c2 ^= v;
+            v = e2 ^ (~e3 | e4);
+            b[14] = v;
+            c4 ^= v;
+            v = e3 ^ (e4 & e0);
+            b[16] = v;
+            c6 ^= v;
+            v = e4 ^ (e0 | e1);
+            b[18] = v;
+            c8 ^= v;
+            e0 = rotl(a[3] ^ d3, 1);
+            e1 = rotl(a[14] ^ d4, 3);
+            e2 = rotl(a[27] ^ d7, 13);
+            e3 = rotl(a[38] ^ d8, 4);
+            e4 = rotl(a[40] ^ d0, 9);
+            v = e0 ^ (e1 & e2);
+            b[20] = v;
+            c0 ^= v;
+            v = e1 ^ (e2 | e3);
+            b[22] = v;
+            c2 ^= v;
+            v = e2 ^ (e3 & e4);
+            b[24] = v;
+            c4 ^= v;
+            v = e3 ^ (e4 | ~e0);
+            b[26] = v;
+            c6 ^= v;
+            v = e4 ^ (e0 | e1);
+            b[28] = v;
+            c8 ^= v;
+            e0 = rotl(a[9] ^ d9, 14);
+            e1 = rotl(a[10] ^ d0, 18);
+            e2 = rotl(a[22] ^ d2, 5);
+            e3 = rotl(a[35] ^ d5, 8);
+            e4 = rotl(a[46] ^ d6, 28);
+            v = e0 ^ (e1 | e2);
+            b[30] = v;
+            c0 ^= v;
+            v = e1 ^ (e2 & ~e3);
+            b[32] = v;
+            c2 ^= v;
+            v = e2 ^ (e3 & e4);
+            b[34] = v;
+            c4 ^= v;
+            v = e3 ^ (e4 | e0);
+            b[36] = v;
+            c6 ^= v;
+            v = e4 ^ (e0 & e1);
+            b[38] = v;
+            c8 ^= v;
+            e0 = rotl(a[4] ^ d4, 31);
+            e1 = rotl(a[17] ^ d7, 28);
+            e2 = rotl(a[29] ^ d9, 20);
+            e3 = rotl(a[31] ^ d1, 21);
+            e4 = rotl(a[42] ^ d2, 1);
+            v = e0 ^ (e1 & e2);
+            b[40] = v;
+            c0 ^= v;
+            v = e1 ^ (e2 | ~e3);
+            b[42] = v;
+            c2 ^= v;
+            v = e2 ^ (e3 | e4);
+            b[44] = v;
+            c4 ^= v;
+            v = e3 ^ (e4 & e0);
+            b[46] = v;
+            c6 ^= v;
+            v = e4 ^ (e0 | e1);
+            b[48] = v;
+            c8 ^= v;
+            // Odd-bit half of all 5 planes: Rho ρ, Pi π, Chi χ
+            e0 = a[1] ^ d1;
+            e1 = rotl(a[13] ^ d3, 22);
+            e2 = rotl(a[24] ^ d4, 21);
+            e3 = rotl(a[36] ^ d6, 10);
+            e4 = rotl(a[49] ^ d9, 7);
+            v = e0 ^ (e1 & e2) ^ SHA3_IOTA[round + 24];
+            b[1] = v;
+            c1 = v;
+            v = e1 ^ (~e2 & e3);
+            b[3] = v;
+            c3 = v;
+            v = ~e2 ^ (e3 | e4);
+            b[5] = v;
+            c5 = v;
+            v = e3 ^ (e4 & e0);
+            b[7] = v;
+            c7 = v;
+            v = e4 ^ (e0 | e1);
+            b[9] = v;
+            c9 = v;
+            e0 = rotl(a[7] ^ d7, 14);
+            e1 = rotl(a[19] ^ d9, 10);
+            e2 = rotl(a[20] ^ d0, 1);
+            e3 = rotl(a[32] ^ d2, 22);
+            e4 = rotl(a[44] ^ d4, 30);
+            v = e0 ^ (e1 & e2);
+            b[11] = v;
+            c1 ^= v;
+            v = e1 ^ (e2 | e3);
+            b[13] = v;
+            c3 ^= v;
+            v = e2 ^ (~e3 | e4);
+            b[15] = v;
+            c5 ^= v;
+            v = e3 ^ (e4 & e0);
+            b[17] = v;
+            c7 ^= v;
+            v = e4 ^ (e0 | e1);
+            b[19] = v;
+            c9 ^= v;
+            e0 = a[2] ^ d2;
+            e1 = rotl(a[15] ^ d5, 3);
+            e2 = rotl(a[26] ^ d6, 12);
+            e3 = rotl(a[39] ^ d9, 4);
+            e4 = rotl(a[41] ^ d1, 9);
+            v = e0 ^ (e1 & e2);
+            b[21] = v;
+            c1 ^= v;
+            v = e1 ^ (e2 | e3);
+            b[23] = v;
+            c3 ^= v;
+            v = e2 ^ (e3 & e4);
+            b[25] = v;
+            c5 ^= v;
+            v = e3 ^ (e4 | ~e0);
+            b[27] = v;
+            c7 ^= v;
+            v = e4 ^ (e0 | e1);
+            b[29] = v;
+            c9 ^= v;
+            e0 = rotl(a[8] ^ d8, 13);
+            e1 = rotl(a[11] ^ d1, 18);
+            e2 = rotl(a[23] ^ d3, 5);
+            e3 = rotl(a[34] ^ d4, 7);
+            e4 = rotl(a[47] ^ d7, 28);
+            v = e0 ^ (e1 | e2);
+            b[31] = v;
+            c1 ^= v;
+            v = e1 ^ (e2 & ~e3);
+            b[33] = v;
+            c3 ^= v;
+            v = e2 ^ (e3 & e4);
+            b[35] = v;
+            c5 ^= v;
+            v = e3 ^ (e4 | e0);
+            b[37] = v;
+            c7 ^= v;
+            v = e4 ^ (e0 & e1);
+            b[39] = v;
+            c9 ^= v;
+            e0 = rotl(a[5] ^ d5, 31);
+            e1 = rotl(a[16] ^ d6, 27);
+            e2 = rotl(a[28] ^ d8, 19);
+            e3 = rotl(a[30] ^ d0, 20);
+            e4 = rotl(a[43] ^ d3, 1);
+            v = e0 ^ (e1 & e2);
+            b[41] = v;
+            c1 ^= v;
+            v = e1 ^ (e2 | ~e3);
+            b[43] = v;
+            c3 ^= v;
+            v = e2 ^ (e3 | e4);
+            b[45] = v;
+            c5 ^= v;
+            v = e3 ^ (e4 & e0);
+            b[47] = v;
+            c7 ^= v;
+            v = e4 ^ (e0 | e1);
+            b[49] = v;
+            c9 ^= v;
+        }
+        round++;
+        {
+            const a = t, b = s;
+            // Theta θ column effects in bit-interleaved form (odd half needs no shift)
+            d0 = rotl(c3, 1) ^ c8;
+            d1 = c2 ^ c9;
+            d2 = rotl(c5, 1) ^ c0;
+            d3 = c4 ^ c1;
+            d4 = rotl(c7, 1) ^ c2;
+            d5 = c6 ^ c3;
+            d6 = rotl(c9, 1) ^ c4;
+            d7 = c8 ^ c5;
+            d8 = rotl(c1, 1) ^ c6;
+            d9 = c0 ^ c7;
+            // Even-bit half of all 5 planes: Rho ρ, Pi π, Chi χ
+            e0 = a[0] ^ d0;
+            e1 = rotl(a[12] ^ d2, 22);
+            e2 = rotl(a[25] ^ d5, 22);
+            e3 = rotl(a[37] ^ d7, 11);
+            e4 = rotl(a[48] ^ d8, 7);
+            v = e0 ^ (e1 & e2) ^ SHA3_IOTA[round];
+            b[0] = v;
+            c0 = v;
+            v = e1 ^ (~e2 & e3);
+            b[2] = v;
+            c2 = v;
+            v = ~e2 ^ (e3 | e4);
+            b[4] = v;
+            c4 = v;
+            v = e3 ^ (e4 & e0);
+            b[6] = v;
+            c6 = v;
+            v = e4 ^ (e0 | e1);
+            b[8] = v;
+            c8 = v;
+            e0 = rotl(a[6] ^ d6, 14);
+            e1 = rotl(a[18] ^ d8, 10);
+            e2 = rotl(a[21] ^ d1, 2);
+            e3 = rotl(a[33] ^ d3, 23);
+            e4 = rotl(a[45] ^ d5, 31);
+            v = e0 ^ (e1 & e2);
+            b[10] = v;
+            c0 ^= v;
+            v = e1 ^ (e2 | e3);
+            b[12] = v;
+            c2 ^= v;
+            v = e2 ^ (~e3 | e4);
+            b[14] = v;
+            c4 ^= v;
+            v = e3 ^ (e4 & e0);
+            b[16] = v;
+            c6 ^= v;
+            v = e4 ^ (e0 | e1);
+            b[18] = v;
+            c8 ^= v;
+            e0 = rotl(a[3] ^ d3, 1);
+            e1 = rotl(a[14] ^ d4, 3);
+            e2 = rotl(a[27] ^ d7, 13);
+            e3 = rotl(a[38] ^ d8, 4);
+            e4 = rotl(a[40] ^ d0, 9);
+            v = e0 ^ (e1 & e2);
+            b[20] = v;
+            c0 ^= v;
+            v = e1 ^ (e2 | e3);
+            b[22] = v;
+            c2 ^= v;
+            v = e2 ^ (e3 & e4);
+            b[24] = v;
+            c4 ^= v;
+            v = e3 ^ (e4 | ~e0);
+            b[26] = v;
+            c6 ^= v;
+            v = e4 ^ (e0 | e1);
+            b[28] = v;
+            c8 ^= v;
+            e0 = rotl(a[9] ^ d9, 14);
+            e1 = rotl(a[10] ^ d0, 18);
+            e2 = rotl(a[22] ^ d2, 5);
+            e3 = rotl(a[35] ^ d5, 8);
+            e4 = rotl(a[46] ^ d6, 28);
+            v = e0 ^ (e1 | e2);
+            b[30] = v;
+            c0 ^= v;
+            v = e1 ^ (e2 & ~e3);
+            b[32] = v;
+            c2 ^= v;
+            v = e2 ^ (e3 & e4);
+            b[34] = v;
+            c4 ^= v;
+            v = e3 ^ (e4 | e0);
+            b[36] = v;
+            c6 ^= v;
+            v = e4 ^ (e0 & e1);
+            b[38] = v;
+            c8 ^= v;
+            e0 = rotl(a[4] ^ d4, 31);
+            e1 = rotl(a[17] ^ d7, 28);
+            e2 = rotl(a[29] ^ d9, 20);
+            e3 = rotl(a[31] ^ d1, 21);
+            e4 = rotl(a[42] ^ d2, 1);
+            v = e0 ^ (e1 & e2);
+            b[40] = v;
+            c0 ^= v;
+            v = e1 ^ (e2 | ~e3);
+            b[42] = v;
+            c2 ^= v;
+            v = e2 ^ (e3 | e4);
+            b[44] = v;
+            c4 ^= v;
+            v = e3 ^ (e4 & e0);
+            b[46] = v;
+            c6 ^= v;
+            v = e4 ^ (e0 | e1);
+            b[48] = v;
+            c8 ^= v;
+            // Odd-bit half of all 5 planes: Rho ρ, Pi π, Chi χ
+            e0 = a[1] ^ d1;
+            e1 = rotl(a[13] ^ d3, 22);
+            e2 = rotl(a[24] ^ d4, 21);
+            e3 = rotl(a[36] ^ d6, 10);
+            e4 = rotl(a[49] ^ d9, 7);
+            v = e0 ^ (e1 & e2) ^ SHA3_IOTA[round + 24];
+            b[1] = v;
+            c1 = v;
+            v = e1 ^ (~e2 & e3);
+            b[3] = v;
+            c3 = v;
+            v = ~e2 ^ (e3 | e4);
+            b[5] = v;
+            c5 = v;
+            v = e3 ^ (e4 & e0);
+            b[7] = v;
+            c7 = v;
+            v = e4 ^ (e0 | e1);
+            b[9] = v;
+            c9 = v;
+            e0 = rotl(a[7] ^ d7, 14);
+            e1 = rotl(a[19] ^ d9, 10);
+            e2 = rotl(a[20] ^ d0, 1);
+            e3 = rotl(a[32] ^ d2, 22);
+            e4 = rotl(a[44] ^ d4, 30);
+            v = e0 ^ (e1 & e2);
+            b[11] = v;
+            c1 ^= v;
+            v = e1 ^ (e2 | e3);
+            b[13] = v;
+            c3 ^= v;
+            v = e2 ^ (~e3 | e4);
+            b[15] = v;
+            c5 ^= v;
+            v = e3 ^ (e4 & e0);
+            b[17] = v;
+            c7 ^= v;
+            v = e4 ^ (e0 | e1);
+            b[19] = v;
+            c9 ^= v;
+            e0 = a[2] ^ d2;
+            e1 = rotl(a[15] ^ d5, 3);
+            e2 = rotl(a[26] ^ d6, 12);
+            e3 = rotl(a[39] ^ d9, 4);
+            e4 = rotl(a[41] ^ d1, 9);
+            v = e0 ^ (e1 & e2);
+            b[21] = v;
+            c1 ^= v;
+            v = e1 ^ (e2 | e3);
+            b[23] = v;
+            c3 ^= v;
+            v = e2 ^ (e3 & e4);
+            b[25] = v;
+            c5 ^= v;
+            v = e3 ^ (e4 | ~e0);
+            b[27] = v;
+            c7 ^= v;
+            v = e4 ^ (e0 | e1);
+            b[29] = v;
+            c9 ^= v;
+            e0 = rotl(a[8] ^ d8, 13);
+            e1 = rotl(a[11] ^ d1, 18);
+            e2 = rotl(a[23] ^ d3, 5);
+            e3 = rotl(a[34] ^ d4, 7);
+            e4 = rotl(a[47] ^ d7, 28);
+            v = e0 ^ (e1 | e2);
+            b[31] = v;
+            c1 ^= v;
+            v = e1 ^ (e2 & ~e3);
+            b[33] = v;
+            c3 ^= v;
+            v = e2 ^ (e3 & e4);
+            b[35] = v;
+            c5 ^= v;
+            v = e3 ^ (e4 | e0);
+            b[37] = v;
+            c7 ^= v;
+            v = e4 ^ (e0 & e1);
+            b[39] = v;
+            c9 ^= v;
+            e0 = rotl(a[5] ^ d5, 31);
+            e1 = rotl(a[16] ^ d6, 27);
+            e2 = rotl(a[28] ^ d8, 19);
+            e3 = rotl(a[30] ^ d0, 20);
+            e4 = rotl(a[43] ^ d3, 1);
+            v = e0 ^ (e1 & e2);
+            b[41] = v;
+            c1 ^= v;
+            v = e1 ^ (e2 | ~e3);
+            b[43] = v;
+            c3 ^= v;
+            v = e2 ^ (e3 | e4);
+            b[45] = v;
+            c5 ^= v;
+            v = e3 ^ (e4 & e0);
+            b[47] = v;
+            c7 ^= v;
+            v = e4 ^ (e0 | e1);
+            b[49] = v;
+            c9 ^= v;
+        }
+    }
 }
+// END generated SHA3 permutation
+// Constant-time SWAR conversion between standard split-32 (lo, hi) and bit-interleaved (even, odd)
+// lane words. Converts `words` (even, 2 per lane) in place.
+function unshuffle32(x) {
+    let t = (x ^ (x >>> 1)) & 0x22222222;
+    x ^= t ^ (t << 1);
+    t = (x ^ (x >>> 2)) & 0x0c0c0c0c;
+    x ^= t ^ (t << 2);
+    t = (x ^ (x >>> 4)) & 0x00f000f0;
+    x ^= t ^ (t << 4);
+    t = (x ^ (x >>> 8)) & 0x0000ff00;
+    return x ^ t ^ (t << 8);
+}
+function shuffle32(x) {
+    let t = (x ^ (x >>> 8)) & 0x0000ff00;
+    x ^= t ^ (t << 8);
+    t = (x ^ (x >>> 4)) & 0x00f000f0;
+    x ^= t ^ (t << 4);
+    t = (x ^ (x >>> 2)) & 0x0c0c0c0c;
+    x ^= t ^ (t << 2);
+    t = (x ^ (x >>> 1)) & 0x22222222;
+    return x ^ t ^ (t << 1);
+}
+function toBI(s, words) {
+    for (let i = 0; i < words; i += 2) {
+        const lo = unshuffle32(s[i]);
+        const hi = unshuffle32(s[i + 1]);
+        s[i] = (lo & 0xffff) | (hi << 16);
+        s[i + 1] = (lo >>> 16) | (hi & 0xffff0000);
+    }
+}
+function fromBI(s, words) {
+    for (let i = 0; i < words; i += 2) {
+        const ev = s[i];
+        const od = s[i + 1];
+        s[i] = shuffle32((ev & 0xffff) | (od << 16));
+        s[i + 1] = shuffle32((ev >>> 16) | (od & 0xffff0000));
+    }
+}
+// Toggle the 6 lane-complemented lanes (1, 7, 8, 14, 17, 22) around keccakP1600BI.
+function flipLC(s) {
+    s[2] = ~s[2];
+    s[3] = ~s[3];
+    s[14] = ~s[14];
+    s[15] = ~s[15];
+    s[16] = ~s[16];
+    s[17] = ~s[17];
+    s[28] = ~s[28];
+    s[29] = ~s[29];
+    s[34] = ~s[34];
+    s[35] = ~s[35];
+    s[44] = ~s[44];
+    s[45] = ~s[45];
+}
+function wipeScratch() {
+    for (let i = 0; i < 50; i++)
+        SHA3_SCRATCH[i] = 0;
+}
+function keccakP1600(s, rounds) {
+    toBI(s, 50);
+    flipLC(s);
+    keccakP1600BI(s, rounds);
+    flipLC(s);
+    fromBI(s, 50);
+    wipeScratch();
+}
+// Keep multi-block absorbs in bit-interleaved, lane-complemented form across blocks so the full
+// 25-lane state converts only once per update() call and only rate lanes convert per block.
+// XOR commutes with bitwise NOT, so lane complementation stays intact across XOR absorbs.
+function absorbBlocksBI(s, data, offset, blocks, rateWords, rounds) {
+    toBI(s, 50);
+    flipLC(s);
+    for (let b = 0; b < blocks; b++, offset += rateWords) {
+        for (let i = 0; i < rateWords; i += 2) {
+            const lo = unshuffle32(data[offset + i]);
+            const hi = unshuffle32(data[offset + i + 1]);
+            s[i] ^= (lo & 0xffff) | (hi << 16);
+            s[i + 1] ^= (lo >>> 16) | (hi & 0xffff0000);
+        }
+        keccakP1600BI(s, rounds);
+    }
+    flipLC(s);
+    fromBI(s, 50);
+    wipeScratch();
+}
+// Never pass a view of the sponge state to a destination-defined set method.
+const setBytes = Uint8Array.prototype.set;
+const checkRounds = (rounds) => {
+    anumber(rounds, 'rounds');
+    if (rounds < 1 || rounds > 24)
+        throw new Error('"rounds" expected integer 1..24');
+};
 /**
  * Keccak sponge function.
  * @param blockLen - absorb/squeeze rate in bytes
@@ -599,6 +1139,9 @@ class Keccak {
     posOut = 0;
     finished = false;
     state32;
+    // Int32Array view of `stateI32Src` (normally `state32`) that the permutation runs on.
+    stateI32;
+    stateI32Src;
     destroyed = false;
     blockLen;
     suffix;
@@ -623,16 +1166,26 @@ class Keccak {
         // Only keccak-f1600 is supported: 1600 bits (5x5 matrix of 64bit) === 200 bytes of state.
         if (!(0 < blockLen && blockLen < 200))
             throw new Error('"blockLen" must be 1..199');
-        this.state = new Uint8Array(200);
-        this.state32 = u32(this.state);
+        // One buffer with three views is cheaper than deriving views from a Uint8Array.
+        const buffer = new ArrayBuffer(200);
+        this.state = new Uint8Array(buffer);
+        this.state32 = this.stateI32Src = new Uint32Array(buffer);
+        this.stateI32 = new Int32Array(buffer);
     }
     clone() {
         return this._cloneInto();
     }
     keccak() {
-        swap32IfBE(this.state32);
-        keccakP(this.state32, this.rounds);
-        swap32IfBE(this.state32);
+        const { state32, rounds } = this;
+        // Subclasses can replace `state` / `state32` (as `_KMAC` clone does); follow them.
+        if (this.stateI32Src !== state32) {
+            this.stateI32 = _i32(state32);
+            this.stateI32Src = state32;
+        }
+        checkRounds(rounds);
+        swap32IfBE(state32);
+        keccakP1600(this.stateI32, rounds);
+        swap32IfBE(state32);
         this.posOut = 0;
         this.pos = 0;
     }
@@ -641,15 +1194,29 @@ class Keccak {
         abytes(data);
         const { blockLen, state, state32 } = this;
         const len = data.length;
-        // Absorb full blocks with u32 XORs when both sides are 4-byte aligned.
+        // Absorb full blocks with Int32Array views when both sides are 4-byte aligned.
         // XOR of same-position words equals XOR of same-position bytes, so this is endianness-safe.
-        const canUseU32 = blockLen % 4 === 0 && data.byteOffset % 4 === 0;
-        const blockLen32 = blockLen / 4;
-        const data32 = canUseU32 && len >= blockLen ? u32(data) : undefined;
+        const canUseI32 = blockLen % 4 === 0 && data.byteOffset % 4 === 0;
+        const blockLen32 = blockLen >>> 2;
+        const dataI32 = canUseI32 && len >= blockLen ? _i32(data) : undefined;
+        const canBatchBI = isLE && blockLen % 8 === 0 && this.keccak === Keccak.prototype.keccak;
         for (let pos = 0; pos < len;) {
-            if (data32 !== undefined && this.pos === 0 && pos % 4 === 0 && len - pos >= blockLen) {
+            if (dataI32 !== undefined && this.pos === 0 && pos % 4 === 0 && len - pos >= blockLen) {
+                if (this.stateI32Src !== state32) {
+                    this.stateI32 = _i32(state32);
+                    this.stateI32Src = state32;
+                }
+                const stateI32 = this.stateI32;
+                const blocks = Math.floor((len - pos) / blockLen);
+                if (canBatchBI && blocks >= 2) {
+                    checkRounds(this.rounds);
+                    absorbBlocksBI(stateI32, dataI32, pos / 4, blocks, blockLen32, this.rounds);
+                    pos += blocks * blockLen;
+                    this.posOut = 0;
+                    continue;
+                }
                 for (let i = 0, o = pos / 4; i < blockLen32; i++)
-                    state32[i] ^= data32[o + i];
+                    stateI32[i] ^= dataI32[o + i];
                 pos += blockLen;
                 // Subclasses (_KeccakPRG) read `this.pos` inside their `keccak()` override,
                 // so it must reflect the fully-absorbed block before the permutation fires.
@@ -682,17 +1249,17 @@ class Keccak {
         state[blockLen - 1] ^= 0x80;
         this.keccak();
     }
-    writeInto(out) {
+    writeInto(out, length) {
         aexists(this, false);
         abytes(out);
         this.finish();
         const bufferOut = this.state;
         const { blockLen } = this;
-        for (let pos = 0, len = out.length; pos < len;) {
+        for (let pos = 0, len = length ?? out.length; pos < len;) {
             if (this.posOut >= blockLen)
                 this.keccak();
             const take = Math.min(blockLen - this.posOut, len - pos);
-            out.set(bufferOut.subarray(this.posOut, this.posOut + take), pos);
+            setBytes.call(out, bufferOut.subarray(this.posOut, this.posOut + take), pos);
             this.posOut += take;
             pos += take;
         }
@@ -707,25 +1274,23 @@ class Keccak {
         return this.writeInto(out);
     }
     xof(bytes) {
-        anumber(bytes);
-        return this.xofInto(new Uint8Array(bytes));
+        return this.xofInto(new Uint8Array(_checkOutputLength(bytes, 'bytes')));
     }
     digestInto(out) {
         aoutput(out, this);
         if (this.finished)
             throw new Error('digest() was already called');
         // `aoutput(...)` allows oversized buffers; digestInto() must fill only the advertised digest.
-        this.writeInto(out.length === this.outputLen ? out : out.subarray(0, this.outputLen));
+        this.writeInto(out, this.outputLen);
         this.destroy();
     }
     digest() {
-        const out = new Uint8Array(this.outputLen);
-        this.digestInto(out);
-        return out;
+        aexists(this);
+        return _digestOutput(this);
     }
     destroy() {
         this.destroyed = true;
-        clean(this.state);
+        this.state.fill(0);
     }
     _cloneInto(to) {
         const { blockLen, suffix, outputLen, rounds, enableXOF } = this;
@@ -750,8 +1315,8 @@ class Keccak {
         return to;
     }
 }
-const genShake = (suffix, blockLen, outputLen, info = {}) => createHasher((opts = {}) => {
-    opts = checkOpts({}, opts);
+const genShake = (suffix, blockLen, outputLen, info = {}) => _createXOFHasher((opts = {}) => {
+    opts = checkOpts({}, opts, 'opts', ['dkLen']);
     return new Keccak(blockLen, suffix, opts.dkLen === undefined ? outputLen : opts.dkLen, true);
 }, info);
 /**
