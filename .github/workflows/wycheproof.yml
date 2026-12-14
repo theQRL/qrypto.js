@@ -18,7 +18,7 @@ concurrency:
 # compromise) cannot silently alter what "verification passed" means.
 # Bump procedure: CONTRIBUTING.md "Updating pinned verification upstreams".
 env:
-  WYCHEPROOF_PIN: 6d7cccd0fcb1917368579adeeac10fe802f1b521 # 2026-06-06
+  WYCHEPROOF_PIN: c0cfeee0654850a5f407628a00381e6e685227cd # 2026-11-29
 
 jobs:
   mldsa87-wycheproof:
@@ -60,4 +60,4 @@ jobs:
         working-directory: packages/mldsa87
         env:
           WYCHEPROOF_VECTORS_DIR: /tmp/wycheproof/testvectors_v1
-        run: npx mocha test/wycheproof.test.js --reporter spec
+        run: npx mocha test/wycheproof.test.js test/validate-public-key.test.js --reporter spec
