@@ -30,27 +30,27 @@
   ],
   "devDependencies": {
     "@eslint/js": "10.0.1",
-    "@playwright/test": "1.65.2",
+    "@playwright/test": "1.66.0",
     "@semantic-release/changelog": "7.0.0",
     "@semantic-release/exec": "7.1.0",
     "@semantic-release/git": "11.0.1",
     "conventional-changelog-conventionalcommits": "9.3.1",
-    "eslint": "10.16.0",
-    "eslint-config-prettier": "10.1.9",
-    "eslint-plugin-import-x": "4.19.0",
+    "eslint": "10.17.0",
+    "eslint-config-prettier": "10.2.0",
+    "eslint-plugin-import-x": "4.20.1",
     "eslint-plugin-prettier": "5.5.7",
     "globals": "17.15.0",
-    "minimatch": "11.0.10",
+    "minimatch": "11.0.13",
     "multi-semantic-release": "3.1.0",
-    "playwright": "1.65.2",
-    "rollup": "4.70.0",
+    "playwright": "1.66.0",
+    "rollup": "4.70.2",
     "serialize-javascript": "7.1.5",
-    "tar": "8.1.4",
+    "tar": "8.1.8",
     "turbo": "2.11.14",
     "typescript": "7.0.2"
   },
   "overrides": {
     "serialize-javascript": "7.1.5",
-    "tar": "8.1.4"
+    "tar": "8.1.8"
   }
 }
