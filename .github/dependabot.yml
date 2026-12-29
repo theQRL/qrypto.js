@@ -22,6 +22,17 @@ updates:
       # a release-notes-generator built on writer 9.
       - dependency-name: "conventional-changelog-conventionalcommits"
         versions: [">=10"]
+      # The v8/v12 semantic-release plugins require Node >=26.13 and
+      # @semantic-release/core; release preparation currently runs on Node 22.
+      - dependency-name: "@semantic-release/changelog"
+        versions: [">=8"]
+      - dependency-name: "@semantic-release/exec"
+        versions: [">=8"]
+      - dependency-name: "@semantic-release/git"
+        versions: [">=12"]
+      # Rollup 5 requires Node >=22.22; the test matrix includes Node 20.
+      - dependency-name: "rollup"
+        versions: [">=5"]
     commit-message:
       prefix: "deps"
 
