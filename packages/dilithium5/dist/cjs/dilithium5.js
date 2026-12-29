@@ -554,16 +554,20 @@ const SHA3_IOTA = /* @__PURE__ */ (() => {
     }
     return t;
 })();
-// Rounds alternate between the caller state and this buffer. The permutation never runs
-// caller code, so sharing it is reentrancy-safe; callers zero it before returning.
-const SHA3_SCRATCH = /* @__PURE__ */ new Int32Array(50);
 // Bit-interleaved, lane-complemented (lanes 1, 7, 8, 14, 17, 22) Keccak-p[1600].
 // Caller converts state to/from bit-interleaved form, flips the 6 complemented lanes,
-// and wipes SHA3_SCRATCH before returning.
+// and owns/wipes scratch `t`.
 const rotl = (x, s) => (x << s) | (x >>> (32 - s));
+/**
+ * Bit-interleaved, lane-complemented Keccak-p[1600] permutation with caller-owned scratch.
+ * Lanes 1, 7, 8, 14, 17, and 22 are stored complemented (bitmask 0x424182).
+ * @param s - 50-int bit-interleaved, lane-complemented state (mutated in place)
+ * @param t - 50-int caller-owned scratch buffer (overwritten; caller must wipe)
+ * @param rounds - number of rounds to execute (1..24, default 24)
+ * @internal
+ */
 // prettier-ignore
-function keccakP1600BI(s, rounds) {
-    const t = SHA3_SCRATCH;
+function _keccakP1600BI(s, t, rounds = 24) {
     let v;
     let c0, c1, c2, c3, c4;
     let c5, c6, c7, c8, c9;
@@ -1061,7 +1065,7 @@ function fromBI(s, words) {
         s[i + 1] = shuffle32((ev >>> 16) | (od & 0xffff0000));
     }
 }
-// Toggle the 6 lane-complemented lanes (1, 7, 8, 14, 17, 22) around keccakP1600BI.
+// Toggle the 6 lane-complemented lanes (1, 7, 8, 14, 17, 22) around _keccakP1600BI.
 function flipLC(s) {
     s[2] = ~s[2];
     s[3] = ~s[3];
@@ -1076,6 +1080,9 @@ function flipLC(s) {
     s[44] = ~s[44];
     s[45] = ~s[45];
 }
+// Rounds alternate between the caller state and this buffer. The permutation never runs
+// caller code, so sharing it is reentrancy-safe; callers zero it before returning.
+const SHA3_SCRATCH = /* @__PURE__ */ new Int32Array(50);
 function wipeScratch() {
     for (let i = 0; i < 50; i++)
         SHA3_SCRATCH[i] = 0;
@@ -1083,7 +1090,7 @@ function wipeScratch() {
 function keccakP1600(s, rounds) {
     toBI(s, 50);
     flipLC(s);
-    keccakP1600BI(s, rounds);
+    _keccakP1600BI(s, SHA3_SCRATCH, rounds);
     flipLC(s);
     fromBI(s, 50);
     wipeScratch();
@@ -1101,7 +1108,7 @@ function absorbBlocksBI(s, data, offset, blocks, rateWords, rounds) {
             s[i] ^= (lo & 0xffff) | (hi << 16);
             s[i + 1] ^= (lo >>> 16) | (hi & 0xffff0000);
         }
-        keccakP1600BI(s, rounds);
+        _keccakP1600BI(s, SHA3_SCRATCH, rounds);
     }
     flipLC(s);
     fromBI(s, 50);
