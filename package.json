@@ -39,18 +39,18 @@
     "eslint-config-prettier": "10.2.0",
     "eslint-plugin-import-x": "4.20.4",
     "eslint-plugin-prettier": "5.5.7",
-    "globals": "17.15.0",
-    "minimatch": "11.0.19",
+    "globals": "17.15.1",
+    "minimatch": "11.0.21",
     "multi-semantic-release": "3.1.0",
     "playwright": "1.66.1",
-    "rollup": "4.70.0",
+    "rollup": "4.71.1",
     "serialize-javascript": "7.1.5",
-    "tar": "8.1.10",
+    "tar": "8.1.12",
     "turbo": "2.11.17",
     "typescript": "7.1.2"
   },
   "overrides": {
     "serialize-javascript": "7.1.5",
-    "tar": "8.1.10"
+    "tar": "8.1.12"
   }
 }
