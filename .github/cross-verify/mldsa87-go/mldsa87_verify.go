@@ -45,8 +45,7 @@ func main() {
 	fmt.Printf("Message: %q\n", string(msg))
 	fmt.Printf("Context: %q\n", string(ctx))
 
-	// Convert to fixed-size arrays
-	var pkArray [ml_dsa_87.CRYPTO_PUBLIC_KEY_BYTES]uint8
+	// Convert the signature to a fixed-size array
 	var sigArray [ml_dsa_87.CRYPTO_BYTES]uint8
 
 	if len(pk) != ml_dsa_87.CRYPTO_PUBLIC_KEY_BYTES {
@@ -58,11 +57,18 @@ func main() {
 		os.Exit(1)
 	}
 
-	copy(pkArray[:], pk)
 	copy(sigArray[:], sig)
 
+	// ParsePublicKey checks the length and applies go-qrllib's weak-key
+	// rule; Verify takes only a key that passed it.
+	parsedPK, err := ml_dsa_87.ParsePublicKey(pk)
+	if err != nil {
+		fmt.Printf("Public key rejected by go-qrllib: %v\n", err)
+		os.Exit(1)
+	}
+
 	// Verify signature with context
-	valid := ml_dsa_87.Verify(ctx, msg, sigArray, &pkArray)
+	valid := ml_dsa_87.Verify(ctx, msg, sigArray, parsedPK)
 
 	if valid {
 		fmt.Println("\n✓ Signature verification PASSED")

@@ -105,11 +105,11 @@ The full matrix (a pin missing from this table is a bug):
 |---|---|---|---|
 | `ACVP_SERVER_PIN` | acvp.yml `env:` | NIST ACVP ML-DSA vectors | bump routinely |
 | `WYCHEPROOF_PIN` | wycheproof.yml `env:` | C2SP Wycheproof ML-DSA vectors | bump routinely |
-| `GO_QRLLIB_MLDSA87_PIN` | cross-verify.yml `env:` | go-qrllib **v0.9.0** clone — ML-DSA-87 Go→JS *sign* leg | bump routinely |
+| `GO_QRLLIB_MLDSA87_PIN` | cross-verify.yml `env:` | go-qrllib **v0.11.2** clone — ML-DSA-87 Go→JS *sign* leg | bump routinely |
 | `GO_QRLLIB_DILITHIUM5_PIN` | cross-verify.yml `env:` | go-qrllib **v0.8.0** clone — Dilithium5 Go→JS *sign* leg | **frozen**, see below |
 | `PQCRYSTALS_MLDSA87_PIN` | cross-verify.yml `env:` | C reference (FIPS 204) | bump routinely |
 | `PQCRYSTALS_DILITHIUM5_PIN` | cross-verify.yml `env:` | C reference (Round 3) | **frozen** |
-| go-qrllib `v0.9.0` | `.github/cross-verify/mldsa87-go/go.mod` | resolves the ML-DSA-87 JS→Go *verify* leg | bump together with `GO_QRLLIB_MLDSA87_PIN` |
+| go-qrllib `v0.11.2` | `.github/cross-verify/mldsa87-go/go.mod` | resolves the ML-DSA-87 JS→Go *verify* leg | bump together with `GO_QRLLIB_MLDSA87_PIN` |
 | go-qrllib `v0.1.3-0.20260108…` | `.github/cross-verify/dilithium5-go/go.mod` | resolves the Dilithium5 JS→Go *verify* leg (pre-removal snapshot) | **frozen** (go-qrllib only — see note) |
 | Node `26.7.0` | release.yml publish job | supplies the npm CLI doing trusted publishing (bundles npm 11.19.0) — never installed ad hoc | bump deliberately; bundled npm must stay ≥ 11.5.1 |
 | Node `22.23.2` | release.yml prepare job | toolchain running semantic-release and the pre-publish build | bump deliberately; must satisfy the release plugins' engines |
@@ -136,7 +136,7 @@ Dilithium5 scheme.
 The freeze covers **go-qrllib itself**, not its transitive deps:
 `dilithium5-go`'s indirect `golang.org/x/crypto` (used only for SHAKE, not
 `x/crypto/ssh`) should be security-bumped when advisories land — currently
-`v0.53.0`. `mldsa87-go` (v0.9.0) carries no `x/crypto` (Go 1.24+ stdlib SHAKE).
+`v0.53.0`. `mldsa87-go` (v0.11.2) carries no `x/crypto` (Go 1.24+ stdlib SHAKE).
 
 ## Fuzzing
 
