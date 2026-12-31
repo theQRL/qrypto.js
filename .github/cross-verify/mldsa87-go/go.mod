@@ -7,4 +7,4 @@ module github.com/theQRL/qrypto.js/cross-verify/mldsa87-go
 
 go 1.25.0
 
-require github.com/theQRL/go-qrllib v0.9.0
+require github.com/theQRL/go-qrllib v0.11.2

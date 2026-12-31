@@ -350,7 +350,11 @@ export function cryptoSignSignature(sig, m, sk, randomizedSigning) {
     zeroizePolyVec(s1);
     zeroizePolyVec(s2);
     zeroizePolyVec(t0);
+    // The mask y and the response z of the last attempt. z starts each
+    // attempt as a copy of y and is packed into sig before this runs when
+    // the attempt was accepted.
     zeroizePolyVec(y);
+    zeroizePolyVec(z);
   }
 }
 
