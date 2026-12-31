@@ -66,11 +66,11 @@
     "eslint-plugin-import-x": "4.20.4",
     "eslint-plugin-prettier": "5.5.7",
     "globals": "17.15.1",
-    "minimatch": "11.0.21",
+    "minimatch": "11.0.31",
     "mocha": "12.0.3",
     "prettier": "3.10.3",
     "serialize-javascript": "7.1.5",
-    "tar": "8.1.12"
+    "tar": "8.2.3"
   },
   "dependencies": {
     "@noble/hashes": "2.5.1"
