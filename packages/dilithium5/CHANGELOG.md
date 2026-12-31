@@ -1,3 +1,10 @@
+## @theqrl/dilithium5 [1.2.7](https://github.com/theQRL/qrypto.js/compare/@theqrl/dilithium5@1.2.6...@theqrl/dilithium5@1.2.7) (2026-12-31)
+
+### Bug Fixes
+
+* dependency updates ([fda6c98](https://github.com/theQRL/qrypto.js/commit/fda6c98602200360da095980efa9e040bab9ac10))
+* wipe the signing response z and bump the go-qrllib pin to v0.11.2 ([701c1f8](https://github.com/theQRL/qrypto.js/commit/701c1f81effa3a94cd57089e0218f0f109352a7d))
+
 ## @theqrl/dilithium5 [1.2.6](https://github.com/theQRL/qrypto.js/compare/@theqrl/dilithium5@1.2.5...@theqrl/dilithium5@1.2.6) (2026-12-14)
 
 ### Bug Fixes
